@@ -1,0 +1,59 @@
+[project]
+name = "foursight"
+version = "0.1.0"
+description = "4Sight v2: assistive smart-glasses host software (perception, fusion, cue arbitration) and safety-MCU simulator"
+authors = [
+    { name = "ahrazkk", email = "92659666+ahrazkk@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.5.5",
+    "opencv-python>=5.1.0.95",
+    "pydantic>=2.14.4",
+    "pyserial>=3.5",
+    "pyyaml>=6.0.4",
+    "sounddevice>=0.5.6",
+]
+
+[project.optional-dependencies]
+vision = [
+    "ultralytics>=8.4.225",
+]
+
+[project.scripts]
+foursight = "foursight.app.cli:main"
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "hypothesis>=6.170.27",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+    "types-pyserial>=3.5.0.20261122",
+    "types-pyyaml>=6.0.12.20261122",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+strict = true
+python_version = "3.12"
+files = ["src", "tests", "tools"]
+
+[[tool.mypy.overrides]]
+module = ["ultralytics", "ultralytics.*", "sounddevice", "sounddevice.*"]
+follow_imports = "skip"  # untyped third-party code: treated as Any
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

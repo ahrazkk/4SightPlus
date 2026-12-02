@@ -1,0 +1,60 @@
+# 4Sight v2 default config. Every tunable lives here; code reads nothing else.
+# Override any value from the command line: --set detector.imgsz=320
+
+camera:
+  source: webcam        # webcam | sim | video | none
+  index: 0
+  width: 640
+  height: 480
+  hfov_deg: 70.0        # [estimate] until `foursight calibrate` writes config/camera.yaml
+  intrinsics: config/camera.yaml   # used only if the file exists
+
+detector:
+  kind: ultralytics     # ultralytics | oracle (simulator only) | none
+  weights: models/yolo26n.pt   # AGPL-3.0, see LICENSES.md. Falls back: yolo11n.pt, yolov8n.pt
+  imgsz: 640
+  conf: 0.35
+  device: cpu           # cpu is closest to the Pi 5. "0" = RTX GPU, needs the CUDA torch wheel
+
+mcu:
+  kind: sim             # sim | serial
+  port: COM5            # Windows: check Device Manager. Pi: /dev/ttyACM0
+  scenario: hallway     # sim only: empty | branch | cabinet | person | hallway
+  noisy: true
+
+audio:
+  kind: sounddevice     # sounddevice | console | none
+  speech_dir: assets/speech
+  volume: 0.6
+
+record:
+  enabled: true         # JSONL log of events and decisions. Never images.
+  dir: runs
+
+safety:                 # mirrors firmware/src/safety.h defaults
+  warn_mm: 2300         # N3 [computed]: 1.0 s reaction + 0.3 s latency at 1.4 m/s + 0.5 m
+  mid_mm: 1600
+  near_mm: 1000
+  hard_floor_mm: 500    # S2. The firmware ignores attempts to change it.
+  hyst_mm: 150
+  sensor_height_mm: 1600  # the user's eye height, entered at setup
+  mount_tilt_deg: 7.0   # [estimate; tune] ToF and camera tilted down
+  ground_tol: 0.15
+  overhead_clear_mm: 300
+  ttc_boost_s: 1.5
+
+hazards:
+  sev3_m: 0.8
+  sev2_m: 1.5           # enter severity 2 at 1.5 m ...
+  sev1_m: 2.3
+  hyst_m: 0.3           # ... leave it at 1.8 m
+  corridor_half_width_m: 0.6
+
+arbiter:
+  speech_min_gap_s: 2.0 # N6
+  proactive_expiry_s: 1.0
+  request_wait_s: 4.0
+  reannounce_after_s: 10.0
+  mute_s: 60.0
+
+decision_hz: 20

@@ -182,6 +182,30 @@ def cmd_vocab(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rangetest(args: argparse.Namespace) -> int:
+    """Distance test against a taped distance. Saves numbers only, unless --save-frames."""
+    from foursight.app.rangetest import append_rows, measure, read_rows, run_summary, summarise
+
+    if args.report:
+        if not args.out.exists():
+            print(f"no runs yet in {args.out}")
+            return 1
+        print(summarise(read_rows(args.out)), end="")
+        return 0
+    if args.distance is None or args.distance <= 0:
+        print("give the taped distance: --distance 1.0 (metres, lens to chest)")
+        return 2
+    cfg = _cfg(args)
+    print(f"measuring for {args.seconds:g} s at {args.distance:g} m: face the camera, keep still")
+    rows, frames = measure(
+        cfg, args.distance, args.seconds, args.label, args.save_frames, with_moge=args.moge
+    )
+    append_rows(args.out, rows)
+    print(run_summary(rows, frames, args.distance))
+    print(f"appended {len(rows)} rows to {args.out}; compare: uv run foursight rangetest --report")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="foursight", description="4Sight v2 host software")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
@@ -230,6 +254,22 @@ def build_parser() -> argparse.ArgumentParser:
     b.add_argument("--device", default="cpu")
     b.add_argument("--image", type=Path, default=None, help="time on a still image, no camera")
     b.set_defaults(func=cmd_bench)
+
+    rt = sub.add_parser("rangetest", help="distance test: every range method vs a taped distance")
+    rt.add_argument(
+        "--distance", type=float, help="true distance in m, camera lens to the person's chest"
+    )
+    rt.add_argument("--seconds", type=float, default=10.0)
+    rt.add_argument("--label", default="", help='e.g. "standing, lamp light"')
+    rt.add_argument("--out", type=Path, default=Path("runs/rangetest.csv"))
+    rt.add_argument(
+        "--save-frames", type=int, default=0, help="keep this many frames, faces blurred"
+    )
+    rt.add_argument("--report", action="store_true", help="compare all runs in --out")
+    rt.add_argument(
+        "--moge", action="store_true", help="also run MoGe-2 (slow: use --seconds 30 or more)"
+    )
+    rt.set_defaults(func=cmd_rangetest)
 
     v = sub.add_parser("vocab", help="list the pre-rendered speech vocabulary")
     v.set_defaults(func=cmd_vocab)

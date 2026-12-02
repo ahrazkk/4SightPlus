@@ -12,7 +12,7 @@ estimate. Prices change; Canadian prices are from PiShop.ca and Digi-Key Canada.
 
 | Design doc said | Change | Why |
 |---|---|---|
-| VL53L5CX is the primary ToF | Keep it for the **desk** prototype; plan the **VL53L8CX** for anything outdoors | At 5 klux the L5CX reaches ~1.7 m, the L8CX ~2.8 m [V: [Pololu 3419](https://www.pololu.com/product/3419); [ST news](https://community.st.com/t5/developer-news/next-generation-multizone-time-of-flight-sensor-boosts-ranging/ba-p/690979)]. Full sun is much brighter than 5 klux, so outdoors could be far worse [U]. A user reported ~30 cm outdoors with the L5CX [V: [ST Community](https://community.st.com/t5/imaging-sensors/vl53l5cx-outdoor-performance-or-a-suggested-alternative/td-p/832409)]. |
+| VL53L5CX is the primary ToF | Keep it for the **desk** prototype; plan the **VL53L8CX** for anything outdoors | **Corrected 2026-12-02:** in the 8×8 / 15 Hz mode we use, the L5CX reaches 3.5 m (white) / 1.3 m (17 % grey) in the dark and only **1.1 m / 0.8 m at 5 klux**; the L8CX 4.0 m / 2.45 m dark and **1.55 m / 1.15 m at 5 klux** [V: [DS13754](https://cdn.sparkfun.com/assets/6/e/3/0/6/vl53l5cx-datasheet.pdf), [DS14161](https://www.st.com/resource/en/datasheet/vl53l8cx.pdf)]. The earlier ~1.7 m / ~2.8 m figures were for 4×4 at 30 Hz on white. ST's 5 klux is roughly overcast daylight; direct sun (~100 klux) has no published figure [V: [Pololu 3419](https://www.pololu.com/product/3419); [ST news](https://community.st.com/t5/developer-news/next-generation-multizone-time-of-flight-sensor-boosts-ranging/ba-p/690979)]. Full sun is much brighter than 5 klux, so outdoors could be far worse [U]. A user reported ~30 cm outdoors with the L5CX [V: [ST Community](https://community.st.com/t5/imaging-sensors/vl53l5cx-outdoor-performance-or-a-suggested-alternative/td-p/832409)]. |
 | BNO085 IMU | **LSM6DSOX** (accelerometer + gyro) with a complementary filter (`firmware/src/tilt.c`) | BNO08x "non-standard clock stretching" is unreliable on RP2xxx I2C. One user had it working only at 100 kHz [V: [SparkFun forum](https://community.sparkfun.com/t/bno086-and-rp2040-dont-work-faster-than-100-khz/67222); [driver README](https://github.com/bradcar/bno08x_i2c_spi_MicroPython)]. We only need pitch. |
 | Discrete MOSFET + flyback diode per motor | **Adafruit MOSFET Driver #5648** per motor | It has the MOSFET (AO3406) and the 1N4007 diode on board, takes 3–20 V logic, and costs CA$6.25 [V: [Adafruit](https://www.adafruit.com/product/5648), [Digi-Key CA](https://www.digikey.ca/en/products/detail/adafruit-industries-llc/5648/17282414)]. No hand-wired power electronics. |
 | INT pin drives the ToF read | **Poll data-ready over I2C** by default (`TOF_USE_INT 0` in `board.h`) | INT and LPn are not on the Qwiic cable; they need soldered headers [U, from the SparkFun guide via search]. Polling costs one short I2C read per loop. |
@@ -100,6 +100,40 @@ image every time the head turns [U].
 7. **Watchdog test.** Send CONFIG `DEBUG_HANG`; the Pico must reboot within 500 ms and the
    host must say "sensor restart".
 8. **Tape-measure table** at 0.5 / 1 / 2 / 3 m, indoors and by a sunny window → `MEASUREMENTS.md`.
+
+## 5b. LiDAR vs ultrasonic vs radar (researched 2026-12-02)
+
+**Neither LiDAR nor ultrasonic is "better" than multizone ToF on its own. Each fails at a
+different part of the job, so the answer is sensor fusion.**
+
+| Channel | Part | Why | Weak at | Price seen |
+|---|---|---|---|---|
+| Direction (primary) | **VL53L8CX** 8×8 ToF | The only MCU-friendly sensor that says *where* in a 45° cone; 215 mW vs 313 mW for the L5CX | Daylight (1.55 m at 5 klux in 8×8), clear glass | [U] |
+| Daylight range, straight ahead | **Benewake TFmini-S** single-point LiDAR | 0.1–12 m, **7 m on 10 % targets, rated to 70 klux**, 5 g, 3.3 V logic [V: [SparkFun](https://www.sparkfun.com/tfmini-s-micro-lidar-module.html)] | 2° beam ≈ 10 cm wide at 3 m: probes straight ahead only. Needs a regulated **5 V ±0.1 V** rail | USD 72.95; budget: TF-Luna CAD 28.57 (but only 2.5 m on dark targets) [V: [RobotShop CA](https://ca.robotshop.com/products/benewake-tf-luna-8m-lidar-distance-sensor)] |
+| Glass doors | **MaxBotix MB1240** ultrasonic | Sound reflects off glass; light mostly passes through. Native 3.3 V, 2.1 mA, 0.2–7.65 m, 10 Hz [V: [Pololu](https://www.pololu.com/product/1654/specs)] | Steep angles, foliage and fabric; slow; temperature (≈7 % error at −20 °C uncompensated) | USD 34.95 |
+| Phase 2 | Acconeer **XM125** 60 GHz radar (Qwiic) | Immune to light and weather, 3.3 V I2C [V: [DigiKey CA](https://www.digikey.ca/en/products/detail/sparkfun-electronics/24540/22606868), CAD 79.08] | 65°×53° beam with **no angle output**: walls and floor fall inside it, so it can't tell a branch from a wall without a lens | |
+
+Not recommended for the glasses: HC-SR04 (5 V echo pin), JSN-SR04T (wide beam, 20 cm blind
+zone), LIDAR-Lite v4 (14.6 g, no sunlight rating), depth cameras (61–72 g, 3.5–5 W, USB/MIPI),
+24 GHz HLK-LD24xx (built for moving people, not static obstacles) [U].
+
+**Camera depth (software, no extra part)** was added on 2026-12-02: a small neural depth
+model on the existing camera (`src/foursight/perception/depth.py`). It covers the camera's
+whole view, but it is an **estimate**, not a measurement:
+- on 16:9 simulator renders it ran about +12 % far, within ±12 % from 2 m, but up to
+  +95 % far at 1 m;
+- a person ~0.5 m from the webcam read 2.3 m: it cannot judge close range, which is
+  exactly where the ToF is strongest;
+- given a blank picture, it invents a wall 1–2 m away;
+- on the laptop CPU it costs ~0.24 s per frame at 252×448 [MEASUREMENTS.md].
+
+It adds range where the ToF cone cannot see. It does not replace any sensor above, and it
+never drives the haptics. On a Pi 5 it has not been measured: plan for the AI Kit NPU or
+treat it as a laptop-only feature [U].
+
+Suggested set: VL53L8CX + TFmini-S + MB1240 ≈ USD 108 in add-ons and ~11 g. Fuse them with
+"any channel below its threshold alerts", fire ultrasonic sensors one at a time, and add an
+air-temperature sensor for sound-speed compensation.
 
 ## 6. Risks, highest first
 

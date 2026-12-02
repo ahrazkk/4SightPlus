@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "foursight-logs": {
+      "command": "uv",
+      "args": ["run", "--extra", "ai", "foursight-mcp"]
+    }
+  }
+}

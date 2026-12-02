@@ -168,3 +168,30 @@ def test_property_speech_rate_and_no_reassurance(
             if c.kind == "speech":
                 assert t - last >= 2.0 - 1e-9
                 last = t
+
+
+def test_track_id_switch_is_not_a_new_person() -> None:
+    """Regression (webcam, 2026-12-02): a 2 s camera stall gave the same person a new ID."""
+    arb = Arbiter()
+    first = run(
+        arb, [(i * 0.05, [hz("track:1", "person", None, bearing=2.0)], []) for i in range(80)]
+    )
+    later = run(
+        arb, [(4.0 + i * 0.05, [hz("track:2", "person", None, bearing=4.0)], []) for i in range(80)]
+    )
+    assert len([c for _, c in first if c.kind == "speech"]) == 1
+    assert not [c for _, c in later if c.kind == "speech"]
+
+
+def test_stationary_person_not_reannounced_after_10s() -> None:
+    arb = Arbiter()
+    still = hz("track:1", "person", 3.0)
+    cues = run(arb, [(i * 0.05, [still], []) for i in range(500)])  # 25 s
+    assert len([c for _, c in cues if c.kind == "speech"]) == 1
+
+
+def test_approaching_person_gets_a_reminder_after_10s() -> None:
+    arb = Arbiter()
+    closing = hz("track:1", "person", 3.0, ttc=4.0)
+    cues = run(arb, [(i * 0.05, [closing], []) for i in range(260)])  # 13 s
+    assert len([c for _, c in cues if c.kind == "speech"]) == 2

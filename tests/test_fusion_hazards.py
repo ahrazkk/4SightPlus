@@ -87,3 +87,18 @@ def test_corridor_rule_lowers_side_hazards() -> None:
     ahead = tr.update([Observation("a", 0.0, 0.0, 1.2, "tof", None)], 0.0)[0]
     side = tr.update([Observation("b", 0.0, 40.0, 1.2, "tof", None)], 0.0)[0]
     assert side.severity == ahead.severity - 1
+
+
+def test_a_change_of_range_source_is_not_read_as_motion() -> None:
+    """A still person: first a size guess (3.0 m), then camera depth (2.5 m). No TTC."""
+    from foursight.fusion.fuse import Observation
+    from foursight.fusion.hazards import HazardTracker
+
+    tracker = HazardTracker()
+    hz = []
+    for i in range(12):
+        t = 10.0 + i * 0.1
+        src, rng = ("mono", 3.0) if i < 4 else ("depth", 2.5)
+        ob = Observation("track:1", t, 0.0, rng, src, "person", 1)  # type: ignore[arg-type]
+        hz = tracker.update([ob], t)
+    assert hz[0].range_source == "depth" and hz[0].ttc_s is None

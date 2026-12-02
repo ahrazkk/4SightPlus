@@ -1,6 +1,7 @@
 """JSONL event log (no images, ever, by default) and deterministic replay.
 
-Every input is logged once (range frames by seq, detection batches by frame_id),
+Every input is logged once (range frames by seq, detection batches and camera-depth
+grids by frame_id),
 and every tick logs which inputs it used. Replay rebuilds each tick's exact inputs
 and runs a fresh DecisionPipeline over them. Python floats survive a JSON round
 trip exactly, so a correct pipeline reproduces the recorded cues bit for bit.
@@ -22,6 +23,7 @@ from foursight.contracts import (
     ButtonId,
     ButtonPress,
     Cue,
+    DepthGrid,
     Detection,
     DetectionBatch,
     McuMode,
@@ -63,6 +65,7 @@ class Recorder:
         self._lock = threading.Lock()
         self._seen_ranges: set[int] = set()
         self._seen_batches: set[int] = set()
+        self._seen_depth: set[int] = set()
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             self._fh = path.open("w", encoding="utf-8")
@@ -91,16 +94,23 @@ class Recorder:
         if batch is not None and batch.frame_id not in self._seen_batches:
             self._seen_batches.add(batch.frame_id)
             self.write("dets", **asdict(batch))
+        depth = inp.depth
+        if depth is not None and depth.seq not in self._seen_depth:
+            self._seen_depth.add(depth.seq)
+            self.write("depth", **asdict(depth))
         self.write(
             "tick",
             t=inp.t,
             range_seq=inp.grid.seq if inp.grid else None,
             det_frame=batch.frame_id if batch else None,
+            depth_seq=depth.seq if depth else None,
             pitch=inp.pitch_deg,
             buttons=[[b.t, int(b.button), int(b.event)] for b in inp.buttons],
             mcu=asdict(inp.mcu),
             camera_enabled=inp.camera_enabled,
             camera_ok=inp.camera_ok,
+            describe_available=inp.describe_available,
+            free_text=inp.free_text,
             faults=out.faults,
             decide_ms=out.decide_ms,
             hazards=[asdict(h) for h in out.hazards],
@@ -162,6 +172,19 @@ def _batch(e: dict[str, Any]) -> DetectionBatch:
     )
 
 
+def _depth(e: dict[str, Any]) -> DepthGrid:
+    return DepthGrid(
+        t=e["t"],
+        seq=e["seq"],
+        cols=e["cols"],
+        rows=e["rows"],
+        bearing_deg=tuple(e["bearing_deg"]),
+        elev_deg=tuple(e["elev_deg"]),
+        dist_m=tuple(e["dist_m"]),
+        note=e.get("note", ""),  # absent in logs from before the size check
+    )
+
+
 def _mcu(d: dict[str, Any]) -> McuStatus:
     return McuStatus(
         t=d["t"],
@@ -185,15 +208,30 @@ class ReplayResult:
         return not self.mismatches
 
 
+# Config keys older logs carry that no longer exist, with the section they lived in.
+# None of them affects decisions, so dropping them keeps old sessions replayable while
+# user config files stay strict (a typo there is still an error).
+_RETIRED_KEYS = {"depth": ("train_hfov_deg",)}  # became depth.focal_correction (D26)
+
+
+def _upgrade(config: dict[str, Any]) -> dict[str, Any]:
+    out = dict(config)
+    for section, keys in _RETIRED_KEYS.items():
+        if isinstance(out.get(section), dict):
+            out[section] = {k: v for k, v in out[section].items() if k not in keys}
+    return out
+
+
 def replay(path: Path, cfg: AppConfig | None = None) -> ReplayResult:
     """Feed a recorded session through a fresh pipeline and compare every tick's cues."""
     events = list(read_events(path))
     if cfg is None:
         meta = next((e for e in events if e["kind"] == "meta"), None)
-        cfg = AppConfig.model_validate(meta["config"]) if meta else AppConfig()
+        cfg = AppConfig.model_validate(_upgrade(meta["config"])) if meta else AppConfig()
     pipe = DecisionPipeline(cfg)
     ranges: dict[int, RangeGrid] = {}
     batches: dict[int, DetectionBatch] = {}
+    depths: dict[int, DepthGrid] = {}
     result = ReplayResult(0, 0, 0, [])
     for e in events:
         kind = e["kind"]
@@ -201,6 +239,8 @@ def replay(path: Path, cfg: AppConfig | None = None) -> ReplayResult:
             ranges[e["seq"]] = _grid(e)
         elif kind == "dets":
             batches[e["frame_id"]] = _batch(e)
+        elif kind == "depth":
+            depths[e["seq"]] = _depth(e)
         elif kind == "tick":
             inp = TickInputs(
                 t=e["t"],
@@ -213,6 +253,9 @@ def replay(path: Path, cfg: AppConfig | None = None) -> ReplayResult:
                 mcu=_mcu(e["mcu"]),
                 camera_enabled=e["camera_enabled"],
                 camera_ok=e["camera_ok"],
+                describe_available=e.get("describe_available", False),
+                free_text=e.get("free_text"),
+                depth=depths.get(e["depth_seq"]) if e.get("depth_seq") is not None else None,
             )
             out = pipe.step(inp)
             got = [cue_digest(c) for c in out.cues]

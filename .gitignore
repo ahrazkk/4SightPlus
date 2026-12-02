@@ -14,4 +14,7 @@ models/
 assets/speech/*.wav
 config/camera.yaml
 firmware/third_party/
+/third_party/
 *.uf2
+.env
+.claude/

@@ -44,6 +44,7 @@ class _KeyState:
     severity: int = 0
     hist: deque[tuple[float, float]] = field(default_factory=lambda: deque(maxlen=32))
     last_seen: float = 0.0
+    source: str | None = None  # range source of the samples in hist
 
 
 def closing_speed(hist: deque[tuple[float, float]], t: float, window_s: float) -> float | None:
@@ -93,6 +94,12 @@ class HazardTracker:
             ttc: float | None = None
             severity = 0
             if ob.range_m is not None:
+                if ob.source != st.source:
+                    # Different sensors disagree by tens of cm (a size guess vs camera
+                    # depth vs ToF). Mixing them in one history reads that jump as
+                    # motion: a fake approach and a false TTC. Start the history over.
+                    st.hist.clear()
+                    st.source = ob.source
                 if not st.hist or ob.t > st.hist[-1][0]:  # one sample per measurement
                     st.hist.append((ob.t, ob.range_m))
                 v = closing_speed(st.hist, t, cfg.history_s)

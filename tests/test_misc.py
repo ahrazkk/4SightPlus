@@ -80,3 +80,24 @@ def test_haptic_patterns() -> None:
     hp.set_threat((0, 0, 0))
     hp.set_fault(HapticPattern.FAULT_HOST_LOST, 1000)
     assert hp.output(1100) == (True, True) and hp.output(1350) == (False, False)
+
+
+def test_tracker_survives_a_camera_stall() -> None:
+    """Tracks age by processed frames: a 2 s gap with no frames forgets nothing."""
+    tr = IouTracker()
+    box = (100.0, 100.0, 200.0, 300.0)
+    tid = None
+    for k in range(3):
+        tid = tr.update([RawDetection("person", 0.9, box)], k * 0.066)[0][0]
+    after = tr.update([RawDetection("person", 0.9, box)], 0.2 + 2.0)[0][0]
+    assert tid is not None and after == tid
+
+
+def test_tracker_drops_tracks_after_missed_frames() -> None:
+    tr = IouTracker(max_missed=3)
+    box = (100.0, 100.0, 200.0, 300.0)
+    for k in range(3):
+        tr.update([RawDetection("person", 0.9, box)], k * 0.066)
+    for k in range(3):
+        tr.update([], 0.3 + k * 0.066)
+    assert tr.update([RawDetection("person", 0.9, box)], 1.0)[0][0] is None  # new, tentative

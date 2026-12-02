@@ -9,6 +9,7 @@ requires-python = ">=3.12"
 dependencies = [
     "numpy>=2.5.5",
     "opencv-python>=5.1.0.95",
+    "pillow>=13.0.0",
     "pydantic>=2.14.4",
     "pyserial>=3.5",
     "pyyaml>=6.0.4",
@@ -19,9 +20,17 @@ dependencies = [
 vision = [
     "ultralytics>=8.4.225",
 ]
+ai = [
+    "anthropic>=2.16.0",
+    "mcp>=1.0",
+]
+depth = [
+    "onnxruntime>=1.32.0",
+]
 
 [project.scripts]
 foursight = "foursight.app.cli:main"
+foursight-mcp = "foursight.mcp_server:main"
 
 [build-system]
 requires = ["uv_build>=0.13.5,<0.14.0"]
@@ -50,9 +59,21 @@ python_version = "3.12"
 files = ["src", "tests", "tools"]
 
 [[tool.mypy.overrides]]
-module = ["ultralytics", "ultralytics.*", "sounddevice", "sounddevice.*"]
+module = ["ultralytics", "ultralytics.*", "sounddevice", "sounddevice.*", "onnxruntime", "onnxruntime.*"]
 follow_imports = "skip"  # untyped third-party code: treated as Any
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["mcp", "mcp.*", "anthropic", "anthropic.*"]
+ignore_missing_imports = true  # optional "ai" extra: typed when installed, absent in CI
+
+[[tool.mypy.overrides]]
+module = ["transformers", "transformers.*"]
+ignore_missing_imports = true  # only tools/export_depth_onnx.py uses it, via `uv run --with`
+
+[[tool.mypy.overrides]]
+module = ["moge", "moge.*"]
+ignore_missing_imports = true  # MoGe code lives in git-ignored third_party/MoGe (comparison only)
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

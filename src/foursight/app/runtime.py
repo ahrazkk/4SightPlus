@@ -2,6 +2,8 @@
 
     camera thread     grabs frames, overwrites a slot (never queues)
     inference thread  newest frame -> detector -> tracker -> geometry -> slot
+    depth thread      newest (frame, detections) -> depth model (~5 Hz) -> map, grid,
+                      and each track's range measured with that frame's own boxes
     MCU link thread   bytes -> frames (real USB serial, or the virtual MCU)
     audio callback    mixes speech and earcons
     main thread       20 Hz: fuse -> hazards -> arbiter -> cues; overlay; keys
@@ -30,9 +32,11 @@ from foursight.contracts import (
     ButtonId,
     ButtonPress,
     Cue,
+    DepthGrid,
     DetectionBatch,
     RawDetection,
 )
+from foursight.describe.describe import ConsentGate, DescribeWorker, SceneDescriber, load_api_key
 from foursight.devices.audio import AudioOut, ConsoleOut, SoundDeviceOut
 from foursight.devices.camera import (
     Camera,
@@ -45,6 +49,16 @@ from foursight.devices.camera import (
 from foursight.devices.mcu_link import McuLink, McuStateTracker, SerialMcuLink, SimMcuLink
 from foursight.devices.protocol import HostHbMsg
 from foursight.mailbox import LatestSlot
+from foursight.perception.depth import (
+    DepthEstimator,
+    DepthMap,
+    TrackDepth,
+    attach_depth,
+    size_check,
+    to_grid,
+    track_depths,
+    without_depth,
+)
 from foursight.perception.detector import (
     Detector,
     NullDetector,
@@ -59,11 +73,10 @@ from foursight.sim.virtual_mcu import VirtualMcu
 from foursight.sim.world import SimObstacle
 
 HELP = (
-    "keys: a=button A (what's ahead)",
-    "      l=long A (describe)  m=button B (mute)",
-    "sim:  w=walk/stop  o=add head-height obstacle",
-    "      1-6=scenario  h=kill/restore host HB",
-    "      f=ToF fault on/off   q=quit",
+    "a  what's ahead      l  describe (cloud)",
+    "m  mute speech       q  quit",
+    "sim: w walk · o obstacle · h kill host",
+    "     f ToF fault · 1-6 scenario",
 )
 
 
@@ -82,10 +95,25 @@ class LiveApp:
         self.stop_event = threading.Event()
         self.det_slot: LatestSlot[DetectionBatch] = LatestSlot()
         self.frame_for_overlay: LatestSlot[CameraFrame] = LatestSlot()
+        # The frame and the detections made on it, together: describe mode blurs the
+        # people found in exactly the frame it sends.
+        self.annotated: LatestSlot[tuple[CameraFrame, DetectionBatch]] = LatestSlot()
         self.infer_ms: deque[float] = deque(maxlen=200)
         self.capture_to_done_ms: deque[float] = deque(maxlen=200)
         self.decide_ms: deque[float] = deque(maxlen=200)
         self.vision_path_ms: deque[float] = deque(maxlen=200)
+        self.depth_map: LatestSlot[DepthMap] = LatestSlot()
+        self.depth_grid: LatestSlot[DepthGrid] = LatestSlot()
+        self.track_depth: LatestSlot[TrackDepth] = LatestSlot()
+        self.depth_ms: deque[float] = deque(maxlen=100)
+        self.depth_status = "off"
+        self.depth_frames = 0
+        self.depth_dropped = 0  # frames the size check refused
+        self.depth_drop_why = ""
+        # One model at a time. Running YOLO and the depth model at once oversubscribed
+        # the 4 laptop cores: YOLO went from 47 ms to 125 ms p50 and over 1 s p95. Taking
+        # turns, each runs at full speed (MEASUREMENTS.md), like time-sharing one NPU.
+        self.compute_lock = threading.Lock()
         self.intr: CameraIntrinsics | None = None
         self.scenario = cfg.mcu.scenario
         self.sim_link: SimMcuLink | None = None
@@ -93,6 +121,7 @@ class LiveApp:
         self.link = self._make_link()
         self.camera = self._make_camera()
         self.detector = self._make_detector()
+        self.depth = self._make_depth()
         self.audio = self._make_audio()
         self.tracker = IouTracker()
         self.state = McuStateTracker()
@@ -102,6 +131,12 @@ class LiveApp:
         path = cfg.record.dir / f"session-{stamp}.jsonl" if cfg.record.enabled else None
         self.recorder = Recorder(path)
         self.audio.on_play = self._on_play
+        d = cfg.describe
+        self.describer = DescribeWorker(SceneDescriber(d.model, d.effort, d.timeout_s, d.max_width))
+        self.consent = ConsentGate(required=d.require_consent)
+        self._key_checked_at = -1e9
+        self._key_ok = False
+        self._free_text: str | None = None
 
     # ----------------------------------------------------------------- construction
     def _make_link(self) -> McuLink:
@@ -140,6 +175,22 @@ class LiveApp:
             return UltralyticsDetector(d.weights, d.imgsz, d.conf, d.device)
         return NullDetector()
 
+    def _make_depth(self) -> DepthEstimator | None:
+        d = self.cfg.depth
+        if not d.enabled or self.camera is None:
+            self.depth_status = "off"
+            return None
+        if not d.model.exists():
+            self.depth_status = "no model (tools/export_depth_onnx.py)"
+            return None
+        try:
+            est = DepthEstimator(d.model, d.threads, d.scale, d.focal_correction, d.min_texture)
+        except ImportError:
+            self.depth_status = "needs: uv sync --extra depth"
+            return None
+        self.depth_status = f"on, {est.in_w}x{est.in_h}"
+        return est
+
     def _make_audio(self) -> AudioOut:
         a = self.cfg.audio
         if a.kind == "sounddevice":
@@ -166,19 +217,88 @@ class LiveApp:
                 continue
             seen, frame = got
             self.frame_for_overlay.put(frame)
-            t0 = now()
-            raw = self.detector.detect(frame)
-            t1 = now()
+            with self.compute_lock:
+                t0 = now()
+                raw = self.detector.detect(frame)
+                t1 = now()
             intr = self._intrinsics_for(frame.image)
             dets = enrich(self.tracker.update(raw, frame.t_capture), frame.t_capture, intr)
+            dets = attach_depth(dets, self.track_depth.peek(), self.cfg.depth.max_age_s)
             t2 = now()
             self.infer_ms.append((t1 - t0) * 1000)
             self.capture_to_done_ms.append((t2 - frame.t_capture) * 1000)
-            self.det_slot.put(
-                DetectionBatch(
-                    frame.frame_id, frame.t_capture, t0, t1, t2, dets, (intr.width, intr.height)
-                )
+            batch = DetectionBatch(
+                frame.frame_id, frame.t_capture, t0, t1, t2, dets, (intr.width, intr.height)
             )
+            self.det_slot.put(batch)
+            self.annotated.put((frame, batch))
+
+    def _depth_loop(self) -> None:
+        assert self.camera is not None and self.depth is not None
+        d = self.cfg.depth
+        min_period = 1.0 / d.max_hz if d.max_hz > 0 else 0.0
+        seen = 0
+        next_t = 0.0
+        while not self.stop_event.is_set():
+            wait = next_t - now()
+            if wait > 0 and self.stop_event.wait(wait):
+                break
+            got = self.annotated.wait_newer(seen, timeout=0.2)
+            if got is None:
+                continue
+            seen, (frame, batch) = got
+            next_t = now() + min_period
+            intr = self._intrinsics_for(frame.image)
+            try:
+                with self.compute_lock:
+                    dm = self.depth.estimate(frame.image, intr, frame.frame_id, frame.t_capture)
+            except Exception as exc:  # keep the rest of the system running; show why
+                self.depth_status = f"error: {exc}"[:60]
+                continue
+            self.depth_ms.append((dm.t_infer_end - dm.t_infer_start) * 1000)
+            pct = self.cfg.fusion.foreground_percentile
+            self.depth_frames += 1
+            why = size_check(dm, batch, pct) if d.size_check else None
+            if why is not None:  # a wrong scale for the whole picture: all of it unknown
+                dm = without_depth(dm)
+                self.depth_dropped += 1
+                self.depth_drop_why = why
+            self.depth_map.put(dm)
+            self.track_depth.put(track_depths(dm, batch, pct))
+            note = f"size check: {why}" if why else ""
+            self.depth_grid.put(to_grid(dm, intr, d.grid_cols, d.grid_rows, pct, note))
+
+    def _describe_available(self, t: float) -> bool:
+        if not self.cfg.describe.enabled or self.camera is None:
+            return False
+        if t - self._key_checked_at > 2.0:  # a key pasted into .env mid-session is picked up
+            self._key_checked_at = t
+            self._key_ok = load_api_key() is not None
+        return self._key_ok
+
+    def _handle_describe(self, out: TickOutputs, t: float) -> None:
+        result = self.describer.take_result()
+        if result is not None:
+            self._free_text = result.text
+            # Only the text and timings are logged, never the image.
+            self.recorder.write(
+                "describe",
+                t=t,
+                ok=result.ok,
+                text=result.text,
+                latency_s=result.latency_s,
+                people_blurred=result.people_blurred,
+                error=result.error,
+                model=result.model,
+            )
+        if not out.describe_requested:
+            return
+        if self.consent.on_long_press(t) == "ask":
+            self._free_text = ConsentGate.PROMPT
+            return
+        pair = self.annotated.peek()
+        if pair is None or not self.describer.submit(pair[0].image, pair[1].detections):
+            self._free_text = "Description unavailable"
 
     def _on_play(self, cue: Cue, t_play: float) -> None:
         self.recorder.play(cue, t_play)
@@ -239,6 +359,8 @@ class LiveApp:
         if self.camera is not None:
             self.camera.start()
             threading.Thread(target=self._inference_loop, name="inference", daemon=True).start()
+            if self.depth is not None:
+                threading.Thread(target=self._depth_loop, name="depth", daemon=True).start()
         try:
             self.audio.start()
         except Exception as exc:  # no audio device: keep going, print instead
@@ -250,6 +372,7 @@ class LiveApp:
         next_t = t_start
         presses: list[ButtonPress] = []
         out: TickOutputs | None = None
+        next_draw = 0.0
         try:
             while not self.stop_event.is_set():
                 t = now()
@@ -271,8 +394,13 @@ class LiveApp:
                     mcu=self.state.status(t),
                     camera_enabled=self.camera is not None,
                     camera_ok=cam_ok,
+                    describe_available=self._describe_available(t),
+                    free_text=self._free_text,
+                    depth=self.depth_grid.peek(),
                 )
+                self._free_text = None
                 out = self.pipe.step(inp)
+                self._handle_describe(out, t)
                 self.decide_ms.append(out.decide_ms)
                 self.recorder.tick(inp, out)
                 self.link.send(HostHbMsg(int((t - t_start) * 1000) & 0xFFFFFFFF))
@@ -283,16 +411,25 @@ class LiveApp:
                     else:
                         self.audio.play(cue)
 
-                if self.show:
+                # The dashboard is for people; decisions must never wait for it. Redraw at
+                # most ~12 Hz so the 20 Hz decision loop keeps its rate with the window open.
+                if self.show and now() >= next_draw:
+                    next_draw = now() + 0.08
                     frame = self.frame_for_overlay.peek()
                     motors = self.sim_link.mcu.motors() if self.sim_link else None
                     stats = {
                         "detector": self.detector.name,
-                        "infer p50/p95": p50_p95(self.infer_ms),
-                        "capture->dets": p50_p95(self.capture_to_done_ms),
-                        "decide p50/p95": p50_p95(self.decide_ms),
-                        "capture->cue": p50_p95(self.vision_path_ms),
+                        "inference p50/p95": p50_p95(self.infer_ms),
+                        "capture→detections": p50_p95(self.capture_to_done_ms),
+                        "decision step": p50_p95(self.decide_ms),
+                        "capture→cue": p50_p95(self.vision_path_ms),
+                        "camera depth": self.depth_status,
+                        "depth model p50/p95": p50_p95(self.depth_ms),
+                        "depth dropped (size)": f"{self.depth_dropped}/{self.depth_frames}"
+                        + (f", last: {self.depth_drop_why}" if self.depth_drop_why else ""),
                         "frames dropped": str(self.camera.slot.overwritten if self.camera else 0),
+                        "camera": getattr(self.camera, "error", None)
+                        or f"ok, reconnected {getattr(self.camera, 'reopened', 0)}x",
                         "link frames/bad/gaps": f"{self.link.stats.frames}/"
                         f"{self.link.stats.bad_frames}/{self.link.stats.seq_gaps}",
                         "data": "SIMULATED" if self.sim_link else "real MCU",
@@ -306,6 +443,8 @@ class LiveApp:
                         motors,
                         stats,
                         self.overlay,
+                        self.depth_map.peek(),
+                        grid.note if (grid := self.depth_grid.peek()) else "",
                     )
                     cv2.imshow("4Sight v2", img)
                     key = cv2.waitKey(1) & 0xFF

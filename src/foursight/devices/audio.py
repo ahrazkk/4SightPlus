@@ -162,6 +162,25 @@ class SoundDeviceOut:
             self._stream.stop()
             self._stream.close()
 
+    def _speak_free_text(self, cue: Cue) -> None:
+        def run() -> None:
+            from foursight.devices.tts import synthesize_wav
+
+            path = synthesize_wav(cue.text)
+            if path is None:
+                print(f"[speech, no TTS engine] {cue.text}")
+                return
+            try:
+                buf = constant_power_pan(load_wav_mono(path, self.sr), cue.pan)
+            finally:
+                path.unlink(missing_ok=True)
+            with self._lock:
+                self._speech, self._speech_pos = buf, 0
+            if self.on_play:
+                self.on_play(cue, now())
+
+        threading.Thread(target=run, name="tts", daemon=True).start()
+
     def _callback(self, out: Stereo, frames: int, _time: object, _status: object) -> None:
         out.fill(0.0)
         with self._lock:
@@ -201,6 +220,9 @@ class SoundDeviceOut:
                 if clip is None:
                     continue
                 parts += [clip, gap]
+            if not parts and not cue.clips:
+                self._speak_free_text(cue)  # describe reply: synthesise on demand
+                return
             if not parts:
                 print(f"[speech, no clips found: run tools/make_speech_clips.py] {cue.text}")
             else:

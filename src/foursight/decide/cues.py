@@ -80,6 +80,23 @@ def assert_no_reassurance(text: str) -> None:
             raise ReassuranceError(f"S4 violation: {text!r} contains {word!r}")
 
 
+def scrub_reassurance(text: str) -> str:
+    """Drop any sentence that offers reassurance. For free text such as cloud replies.
+
+    The fixed vocabulary can be checked once; a language model's reply cannot, so any
+    sentence containing a banned word is removed rather than risking "the path is clear".
+    """
+    sentences = re.split(r"(?<=[.!?;])\s+", text.strip())
+    kept = []
+    for sentence in sentences:
+        try:
+            assert_no_reassurance(sentence)
+        except ReassuranceError:
+            continue
+        kept.append(sentence)
+    return " ".join(kept).strip()
+
+
 def hazard_phrase(h: Hazard) -> tuple[str, tuple[str, ...]]:
     """'person, 1 o'clock, 2 metres' plus the clip ids that say it."""
     name = h.cls or "obstacle"

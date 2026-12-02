@@ -17,6 +17,7 @@ from foursight.config import AppConfig
 from foursight.contracts import (
     ButtonPress,
     Cue,
+    DepthGrid,
     Detection,
     DetectionBatch,
     Fault,
@@ -25,7 +26,7 @@ from foursight.contracts import (
     RangeGrid,
 )
 from foursight.decide.arbiter import Arbiter
-from foursight.fusion.fuse import Observation, fuse, grid_classes
+from foursight.fusion.fuse import Observation, depth_classes, fuse, grid_classes
 from foursight.fusion.hazards import HazardTracker
 from foursight.safety import ZoneClass
 
@@ -40,6 +41,9 @@ class TickInputs:
     mcu: McuStatus
     camera_enabled: bool
     camera_ok: bool
+    describe_available: bool = False
+    free_text: str | None = None  # a describe-mode reply (or consent prompt) to speak
+    depth: DepthGrid | None = None  # newest camera-depth grid (an estimate)
 
 
 @dataclass
@@ -51,6 +55,8 @@ class TickOutputs:
     cues: list[Cue]
     zone_classes: tuple[ZoneClass, ...] | None
     decide_ms: float = 0.0
+    depth_classes: tuple[ZoneClass, ...] | None = None
+    describe_requested: bool = False
     notes: dict[str, object] = field(default_factory=dict)
 
 
@@ -62,6 +68,7 @@ class DecisionPipeline:
         self._last_uptime: int | None = None
         self._restart_until = 0.0
         self._start_t: float | None = None
+        self.depth_mode = cfg.depth_mode()
 
     STARTUP_GRACE_S = 3.0  # the ToF firmware upload alone takes ~1-2 s at boot
 
@@ -101,9 +108,30 @@ class DecisionPipeline:
             dets = batch.detections
             source_t = batch.t_capture
 
-        observations = fuse(dets, grid, classes, inp.t, self.cfg.fusion)
+        depth = inp.depth
+        if depth is not None and inp.t - depth.t > self.cfg.depth.max_age_s:
+            depth = None
+        dclasses = None
+        if depth is not None:
+            fc = self.cfg.fusion
+            dclasses = depth_classes(
+                depth, inp.pitch_deg, self.cfg.safety, fc.depth_ground_tol, fc.depth_max_m
+            )
+        observations = fuse(
+            dets, grid, classes, inp.t, self.cfg.fusion, depth, dclasses, self.depth_mode
+        )
         hazards = self.hazards.update(observations, inp.t)
-        cues = self.arbiter.step(inp.t, hazards, list(inp.buttons), faults, source_t)
+        cues = self.arbiter.step(
+            inp.t,
+            hazards,
+            list(inp.buttons),
+            faults,
+            source_t,
+            describe_available=inp.describe_available,
+            free_text=inp.free_text,
+        )
+        describe_requested = self.arbiter.s.describe_requested
+        self.arbiter.s.describe_requested = False
         return TickOutputs(
             t=inp.t,
             faults=faults,
@@ -112,4 +140,6 @@ class DecisionPipeline:
             cues=cues,
             zone_classes=classes,
             decide_ms=(time.perf_counter() - t0) * 1000.0,
+            depth_classes=dclasses,
+            describe_requested=describe_requested,
         )

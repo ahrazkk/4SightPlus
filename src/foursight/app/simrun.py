@@ -13,7 +13,14 @@ from dataclasses import dataclass, field
 from foursight.app.pipeline import DecisionPipeline, TickInputs, TickOutputs
 from foursight.app.recorder import Recorder
 from foursight.config import AppConfig
-from foursight.contracts import ButtonEvent, ButtonId, Cue, DetectionBatch, McuMode
+from foursight.contracts import (
+    ButtonEvent,
+    ButtonId,
+    Cue,
+    DepthGrid,
+    DetectionBatch,
+    McuMode,
+)
 from foursight.devices.mcu_link import McuStateTracker, SimMcuLink
 from foursight.devices.protocol import HapticCmdMsg, HostHbMsg
 from foursight.perception.enrich import enrich
@@ -72,7 +79,11 @@ def run_sim(
     camera_fps: float = 15.0,
     noisy: bool = True,
     keep_ticks: bool = False,
+    depth_oracle: bool = False,
+    depth_delay_s: float = 0.2,
 ) -> SimResult:
+    """depth_oracle adds a perfect camera-depth grid every camera frame, delivered
+    depth_delay_s late (the real model takes ~0.2 s on a laptop CPU)."""
     world = SCENARIOS[scenario](seed)
     mcu = VirtualMcu(world, cfg.safety, noisy=noisy)
     link = SimMcuLink(mcu)
@@ -90,6 +101,8 @@ def run_sim(
     next_tick, next_cam = 0.0, 0.0
     pending: list[tuple[float, DetectionBatch]] = []
     latest_batch: DetectionBatch | None = None
+    pending_depth: list[tuple[float, DepthGrid]] = []
+    latest_depth: DepthGrid | None = None
     frame_id = 0
     host_alive = True
     todo = sorted(events, key=lambda e: e.t)
@@ -138,10 +151,18 @@ def run_sim(
                 dets,
                 (intr.width, intr.height),
             )
+            if depth_oracle:
+                d = cfg.depth
+                grid = world.depth_grid(
+                    intr, cfg.safety.mount_tilt_deg, d.grid_cols, d.grid_rows, t, frame_id
+                )
+                pending_depth.append((t + depth_delay_s, grid))
             frame_id += 1
             pending.append((t + inference_delay_s, batch))
         while pending and pending[0][0] <= t:
             latest_batch = pending.pop(0)[1]
+        while pending_depth and pending_depth[0][0] <= t:
+            latest_depth = pending_depth.pop(0)[1]
 
         if rel >= next_tick:
             next_tick += tick_period
@@ -157,6 +178,7 @@ def run_sim(
                 mcu=state.status(t),
                 camera_enabled=True,
                 camera_ok=True,
+                depth=latest_depth,
             )
             out = pipe.step(inp)
             if keep_ticks:

@@ -1,0 +1,477 @@
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>4Sight v2 System Demo</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap">
+<style>
+/* Layout: an engineering console. Header strip, then the 3D stage beside an instrument
+   rack (MCU, range grid, host, cues), controls under the stage, then long-form sections. */
+:root {
+  --bg: #0b0f15;
+  --surface: #111821;
+  --surface-2: #17202c;
+  --surface-3: #1e2936;
+  --line: #233041;
+  --line-2: #2f3e52;
+  --fg: #e6ebf2;
+  --muted: #93a1b3;
+  --faint: #627083;
+  --ir: #a08bff;       /* 940 nm ToF light, drawn violet */
+  --cam: #46c2e8;      /* camera */
+  --sound: #5fd4a0;    /* ultrasonic */
+  --laser: #ff5d6c;    /* LiDAR */
+  --lv0: #2a3443;
+  --lv1: #f2c14e;
+  --lv2: #ff8c42;
+  --lv3: #ff4f5e;
+  --ok: #4fd1a5;
+  --font-display: 'Space Grotesk', 'Segoe UI', system-ui, sans-serif;
+  --font-body: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --r: 10px;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--fg); font: 15px/1.55 var(--font-body); -webkit-font-smoothing: antialiased; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
+h1, h2, h3 { font-family: var(--font-display); text-wrap: balance; margin: 0; letter-spacing: -0.01em; }
+p { margin: 0; }
+button, select, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--ir); outline-offset: 2px; }
+.mono, .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.wrap { max-width: 1480px; margin: 0 auto; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+
+/* header */
+.top { border-bottom: 1px solid var(--line); background: linear-gradient(180deg, #0f1620, var(--bg)); }
+.top .wrap { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; padding-block: 16px; }
+.brand { display: flex; align-items: baseline; gap: 12px; }
+.brand h1 { font-size: 1.45rem; font-weight: 700; white-space: nowrap; }
+.brand h1 b { color: var(--ir); font-weight: 700; }
+.brand span { color: var(--muted); font-size: 0.92rem; }
+.tags { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+.tag { font: 500 0.72rem/1 var(--font-mono); letter-spacing: 0.06em; text-transform: uppercase; padding: 6px 9px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--muted); }
+.tag.sim { color: #ffd88a; border-color: #5a4a26; background: #221c10; }
+.tag.real { color: #9ee6c8; border-color: #24513f; background: #0f2119; }
+nav.jump { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 0.86rem; }
+nav.jump a { color: var(--muted); text-decoration: none; }
+nav.jump a:hover { color: var(--fg); }
+
+/* console */
+.console { display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 14px; padding-block: 16px 8px; }
+.left { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.stage { position: relative; aspect-ratio: 16 / 9.2; min-height: 380px; border-radius: var(--r); overflow: hidden; background: #0d131b; border: 1px solid var(--line); max-width: 100%; }
+.stage canvas#view { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+.stage canvas#view:active { cursor: grabbing; }
+#pip-overlay { position: absolute; pointer-events: none; }
+.hud { position: absolute; display: flex; flex-wrap: wrap; gap: 6px; pointer-events: none; }
+.hud.tl { top: 12px; left: 12px; right: 40%; }
+.hud.tr { top: 12px; right: 12px; pointer-events: auto; }
+.hud.bl { bottom: 12px; left: 12px; color: var(--muted); font-size: 0.75rem; }
+.pill { font: 500 0.74rem/1 var(--font-mono); padding: 7px 9px; border-radius: 7px; background: rgba(11, 15, 21, 0.72); border: 1px solid rgba(255, 255, 255, 0.08); backdrop-filter: blur(6px); white-space: nowrap; }
+.pill b { color: var(--fg); font-weight: 600; }
+.pill.warn { color: #ffd88a; }
+.pill.bad { color: #ff9aa4; border-color: #6b2a32; }
+.seg { display: inline-flex; border: 1px solid var(--line-2); border-radius: 8px; overflow: hidden; background: rgba(11, 15, 21, 0.75); }
+.seg button { border: 0; background: transparent; padding: 7px 11px; font-size: 0.8rem; color: var(--muted); cursor: pointer; }
+.seg button[aria-pressed="true"] { background: var(--surface-3); color: var(--fg); }
+.flash { position: absolute; inset: 0; pointer-events: none; box-shadow: inset 0 0 0 0 rgba(255, 79, 94, 0); transition: box-shadow 0.35s ease; }
+.flash.on { box-shadow: inset 0 0 120px 30px rgba(255, 79, 94, 0.55); transition: none; }
+.toast { position: absolute; left: 50%; top: 56px; transform: translateX(-50%); background: #2a1216; border: 1px solid #7a2a34; color: #ffd0d5; padding: 8px 14px; border-radius: 8px; font-size: 0.86rem; max-width: 80%; }
+.done { position: absolute; inset: auto 16px 16px 16px; max-width: 520px; background: rgba(15, 22, 32, 0.94); border: 1px solid var(--line-2); border-radius: var(--r); padding: 16px; display: grid; gap: 10px; }
+.done h3 { font-size: 1.05rem; }
+
+/* controls */
+.controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; }
+.ctl { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 12px; display: grid; gap: 8px; align-content: start; min-width: 0; }
+.ctl h4 { margin: 0; font: 600 0.7rem/1 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); }
+.row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.btn { border: 1px solid var(--line-2); background: var(--surface-2); padding: 7px 11px; border-radius: 8px; cursor: pointer; font-size: 0.85rem; }
+.btn:hover { background: var(--surface-3); }
+.btn.primary { background: #2b2357; border-color: #4b3ea0; color: #e4ddff; }
+.btn.on { background: #3a1820; border-color: #8a3240; color: #ffc6cd; }
+.btn.good { background: #102a20; border-color: #2c6a52; color: #aef0d3; }
+select { background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 7px 9px; width: 100%; font-size: 0.86rem; }
+input[type="range"] { width: 100%; accent-color: var(--ir); }
+.hint { color: var(--faint); font-size: 0.78rem; }
+label.chk { display: flex; align-items: center; gap: 6px; font-size: 0.84rem; color: var(--muted); }
+kbd { font: 0.72rem var(--font-mono); border: 1px solid var(--line-2); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; color: var(--muted); }
+
+/* instrument rack */
+.rack { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 12px; display: grid; gap: 10px; min-width: 0; }
+.panel > header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.panel h3 { white-space: nowrap; }
+.panel h3 { font-size: 0.95rem; font-weight: 600; }
+.panel .sub { color: var(--faint); font-size: 0.74rem; font-family: var(--font-mono); margin-left: auto; text-align: right; }
+.chip { font: 600 0.68rem/1 var(--font-mono); letter-spacing: 0.06em; padding: 5px 7px; border-radius: 6px; background: var(--surface-3); color: var(--muted); }
+.chip.ok { background: #10291f; color: var(--ok); }
+.chip.warn { background: #2c2410; color: var(--lv1); }
+.chip.bad { background: #2e1217; color: #ff8a95; }
+.sectors { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.sector { background: var(--surface-2); border-radius: 8px; padding: 8px; display: grid; gap: 6px; }
+.sector .lab { font: 600 0.7rem var(--font-mono); color: var(--faint); display: flex; justify-content: space-between; }
+.meter { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; height: 9px; }
+.meter i { border-radius: 2px; background: var(--lv0); }
+.meter.l1 i:nth-child(-n+1) { background: var(--lv1); }
+.meter.l2 i:nth-child(-n+2) { background: var(--lv2); }
+.meter.l3 i { background: var(--lv3); }
+.sector .val { font: 500 0.95rem var(--font-mono); font-variant-numeric: tabular-nums; }
+.sector .val small { color: var(--faint); font-size: 0.72rem; }
+.motors { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.motor { display: flex; align-items: center; gap: 10px; background: var(--surface-2); border-radius: 8px; padding: 8px 10px; }
+.motor .dot { width: 18px; height: 18px; border-radius: 50%; background: #2a313c; flex: none; transition: background 0.04s; }
+.motor.on .dot { background: var(--lv3); box-shadow: 0 0 0 4px rgba(255, 79, 94, 0.25), 0 0 18px rgba(255, 79, 94, 0.8); }
+.motor .txt { display: grid; line-height: 1.25; min-width: 0; }
+.motor .txt b { font-size: 0.82rem; font-weight: 600; }
+.motor .txt span { font: 0.72rem var(--font-mono); color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.grid8 { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; aspect-ratio: 1; }
+.grid8 div { border-radius: 3px; background: #18202b; display: grid; place-items: center; font: 500 0.6rem var(--font-mono); color: rgba(0, 0, 0, 0.72); position: relative; overflow: hidden; }
+.grid8 div.g::after, .grid8 div.o::after { position: absolute; top: 1px; right: 3px; font-size: 0.56rem; color: rgba(255, 255, 255, 0.85); }
+.grid8 div.g::after { content: "G"; }
+.grid8 div.o::after { content: "^"; }
+.grid8 div.inv { color: transparent; }
+.single { display: grid; gap: 6px; }
+.single .big { font: 600 2rem var(--font-mono); font-variant-numeric: tabular-nums; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 12px; font-size: 0.72rem; color: var(--faint); }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; vertical-align: -1px; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 3px 10px; font-size: 0.8rem; }
+.kv dt { color: var(--faint); }
+.kv dd { margin: 0; font-family: var(--font-mono); font-variant-numeric: tabular-nums; text-align: right; }
+.dets { display: grid; gap: 4px; font: 0.78rem var(--font-mono); min-height: 22px; }
+.dets div { display: flex; justify-content: space-between; gap: 8px; padding: 4px 6px; border-radius: 6px; background: var(--surface-2); }
+.log { display: grid; gap: 4px; max-height: 236px; overflow: auto; font-size: 0.8rem; }
+.log .e { display: grid; grid-template-columns: 44px 34px 1fr; gap: 6px; align-items: baseline; padding: 4px 6px; border-radius: 6px; background: var(--surface-2); }
+.log .e .t { color: var(--faint); font: 0.72rem var(--font-mono); }
+.pr { font: 600 0.66rem/1 var(--font-mono); padding: 3px 4px; border-radius: 4px; text-align: center; }
+.pr.p0 { background: #3a1219; color: #ff8a95; }
+.pr.p1 { background: #2e2410; color: var(--lv1); }
+.pr.p2 { background: #13263a; color: #8fcaff; }
+.pr.p3 { background: #222a36; color: var(--muted); }
+.pr.x { background: #3a1219; color: #ffd0d5; }
+.log .why { color: var(--faint); font: 0.7rem var(--font-mono); display: block; }
+.empty { color: var(--faint); font-size: 0.8rem; }
+
+/* long-form sections */
+section.doc { padding-block: 40px 8px; border-top: 1px solid var(--line); margin-top: 28px; }
+section.doc > .wrap { display: grid; gap: 18px; }
+.eyebrow { font: 600 0.72rem/1 var(--font-mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ir); }
+section.doc h2 { font-size: clamp(1.35rem, 2.4vw, 1.85rem); }
+.lede { color: var(--muted); max-width: 72ch; }
+.tablewrap { overflow-x: auto; border: 1px solid var(--line); border-radius: var(--r); }
+table { border-collapse: collapse; width: 100%; font-size: 0.86rem; min-width: 760px; }
+th, td { padding: 9px 12px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+th { font: 600 0.72rem var(--font-mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--faint); background: var(--surface); position: sticky; top: 0; }
+td.num, th.num { text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+tr.current td { background: #1a1733; }
+.cell-ok { color: var(--ok); }
+.cell-late { color: var(--lv1); }
+.cell-miss { color: #ff8a95; font-weight: 600; }
+.cell-na { color: var(--faint); }
+.badge { font: 600 0.64rem/1 var(--font-mono); letter-spacing: 0.04em; text-transform: uppercase; padding: 3px 5px; border-radius: 4px; white-space: nowrap; }
+.b-measured { background: #0f2a20; color: #8fe8c4; }
+.b-datasheet { background: #13263a; color: #8fcaff; }
+.b-published { background: #1d2140; color: #b4b8ff; }
+.b-computed { background: #2a2333; color: #d6b8ff; }
+.b-estimate { background: #2c2410; color: #f2d48a; }
+.b-extrap { background: #33200f; color: #ffb27a; }
+.b-sim { background: #2b2316; color: #ffd88a; }
+.b-tested { background: #0f2a20; color: #8fe8c4; }
+.two { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 16px; display: grid; gap: 10px; min-width: 0; }
+.card h3 { font-size: 1rem; }
+.card p, .card li { color: var(--muted); font-size: 0.9rem; }
+.card ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.fusion { border-color: #3a3070; background: linear-gradient(180deg, #16132a, var(--surface)); }
+
+/* how it works */
+.arch { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); overflow-x: auto; }
+.arch svg { display: block; width: 100%; min-width: 820px; height: auto; }
+.arch .node rect { fill: var(--surface-2); stroke: var(--line-2); stroke-width: 1.2; transition: fill 0.25s, stroke 0.25s; }
+.arch .node text { fill: var(--fg); font: 500 12.5px var(--font-body); }
+.arch .node text.s { fill: var(--muted); font: 11px var(--font-mono); }
+.arch .node.hot rect { fill: #251f4a; stroke: var(--ir); stroke-width: 2; }
+.arch .lane { fill: none; stroke: var(--line); stroke-dasharray: 4 5; }
+.arch .lanelab { fill: var(--faint); font: 600 11px var(--font-mono); letter-spacing: 0.08em; }
+.arch .edge { stroke: var(--line-2); stroke-width: 1.6; fill: none; marker-end: url(#arr); transition: stroke 0.25s; }
+.arch .edge.hot { stroke: var(--ir); stroke-width: 2.2; }
+.arch .usb { stroke: #6b7c92; stroke-width: 2; fill: none; }
+.stepper { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: center; }
+.stepbox { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); padding: 14px 16px; display: grid; gap: 6px; min-width: 0; }
+.stepbox .k { font: 600 0.72rem var(--font-mono); color: var(--ir); letter-spacing: 0.06em; }
+.stepbox p { color: var(--muted); max-width: 80ch; }
+.budget { display: grid; gap: 10px; }
+.bar { display: grid; grid-template-columns: 150px 1fr 120px; gap: 10px; align-items: center; font-size: 0.82rem; }
+.bar .track { position: relative; height: 16px; background: var(--surface-2); border-radius: 4px; overflow: hidden; display: flex; }
+.bar .track span { height: 100%; display: block; }
+.bar .lim { position: absolute; top: -3px; bottom: -3px; width: 2px; background: #fff; opacity: 0.6; }
+
+/* protocol */
+.bytes { display: flex; flex-wrap: wrap; gap: 3px; font: 0.78rem var(--font-mono); }
+.bytes span { padding: 4px 5px; border-radius: 4px; background: var(--surface-2); min-width: 28px; text-align: center; }
+.f-type { background: #2a2357 !important; color: #d6ceff; }
+.f-seq { background: #1c2a3d !important; color: #9fc9ff; }
+.f-t { background: #1d2a26 !important; color: #9ee0c3; }
+.f-thr { background: #3a2417 !important; color: #ffc08a; }
+.f-mm { background: #2e2a12 !important; color: #f2df8a; }
+.f-crc { background: #3a1922 !important; color: #ff9fae; }
+.f-code { outline: 1px solid var(--ir); color: #cfc4ff; }
+.f-del { background: #ffffff22 !important; }
+.fieldkey { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 0.76rem; color: var(--muted); }
+.fieldkey i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+
+/* hardware */
+.product { position: relative; height: 460px; border-radius: var(--r); overflow: hidden; background: radial-gradient(ellipse at 50% 40%, #1b2433, #0c1118 70%); border: 1px solid var(--line); }
+.product canvas { width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
+.plabels { position: absolute; inset: 0; pointer-events: none; }
+.plabels div { position: absolute; left: 0; top: 0; font: 500 0.7rem var(--font-mono); color: var(--fg); background: rgba(11, 15, 21, 0.78); border: 1px solid var(--line-2); padding: 3px 6px; border-radius: 5px; white-space: nowrap; margin: -10px 0 0 10px; }
+.plabels div::before { content: ""; position: absolute; left: -10px; top: 9px; width: 6px; height: 6px; border-radius: 50%; background: var(--ir); }
+.plabels div.active { border-color: var(--ir); color: #e4ddff; }
+.parts { display: grid; gap: 6px; }
+.parts button { text-align: left; border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 8px 10px; cursor: pointer; display: grid; gap: 2px; }
+.parts button:hover, .parts button.active { border-color: var(--ir); }
+.parts b { font-size: 0.86rem; font-weight: 600; }
+.parts span { font-size: 0.78rem; color: var(--muted); }
+
+footer { color: var(--faint); font-size: 0.8rem; padding-block: 36px 48px; border-top: 1px solid var(--line); margin-top: 36px; }
+footer .wrap { display: grid; gap: 6px; }
+
+@media (max-width: 1180px) { .console { grid-template-columns: 1fr; } .rack { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); } .two { grid-template-columns: 1fr; } }
+@media (max-width: 640px) {
+  .stage { aspect-ratio: auto; height: 62vh; min-height: 340px; }
+  .hud.tl { right: 12px; }
+  .hud.tr { top: auto; bottom: 12px; right: auto; left: 12px; }
+  .hud.bl { display: none; }
+  .bar { grid-template-columns: 1fr; }
+  .product { height: 360px; }
+  .stepper { grid-template-columns: 1fr; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<header class="top">
+  <div class="wrap">
+    <div class="brand"><h1>4Sight <b>v2</b></h1><span>Head-height obstacle warning for blind and low-vision pedestrians</span></div>
+    <nav class="jump" aria-label="Sections">
+      <a href="#walk">Walk-through</a><a href="#report">Run report</a><a href="#sensors">Which sensor?</a><a href="#how">How it works</a><a href="#protocol">USB protocol</a><a href="#hardware">Hardware</a><a href="#numbers">Numbers</a>
+    </nav>
+    <div class="tags"><span class="tag sim">Simulated world</span><span class="tag real">Logic ported from the real code</span></div>
+  </div>
+</header>
+
+<main>
+  <div class="wrap console" id="walk">
+    <div class="left">
+      <div class="stage" id="stage">
+        <canvas id="view" aria-label="3D walk-through of the simulated route"></canvas>
+        <canvas id="pip-overlay"></canvas>
+        <div class="flash" id="flash"></div>
+        <div class="hud tl" id="hud"></div>
+        <div class="hud tr">
+          <div class="seg" role="group" aria-label="Camera view">
+            <button id="v-chase" aria-pressed="true">Third person</button>
+            <button id="v-first" aria-pressed="false">First person</button>
+          </div>
+        </div>
+        <div class="hud bl" id="hud-bl">Drag to orbit · scroll to zoom · <kbd>Space</kbd> pause · <kbd>A</kbd> what's ahead</div>
+        <div class="toast" id="toast" hidden></div>
+        <div class="done" id="done" hidden>
+          <h3>Route complete</h3>
+          <p class="hint" id="done-text"></p>
+          <div class="row"><button class="btn primary" id="again">Walk it again</button><a class="btn" href="#report">See the run report</a></div>
+        </div>
+      </div>
+
+      <div class="controls">
+        <div class="ctl">
+          <h4>Walk</h4>
+          <div class="row">
+            <button class="btn primary" id="play">Pause</button>
+            <button class="btn" id="restart">Restart</button>
+            <div class="seg" role="group" aria-label="Simulation speed">
+              <button data-speed="0.5" aria-pressed="false">0.5×</button><button data-speed="1" aria-pressed="true">1×</button><button data-speed="2" aria-pressed="false">2×</button>
+            </div>
+          </div>
+          <select id="scenario" aria-label="Scenario">
+            <option value="route">Route: corridor, glass door, street (36 m)</option>
+            <option value="branch">Head-height branch only</option>
+            <option value="person">Person walking toward you</option>
+            <option value="empty">Empty corridor (must never alert)</option>
+          </select>
+          <label class="hint" for="walkspeed">Walking speed <span id="walkspeed-v" class="mono">1.2 m/s</span></label>
+          <input type="range" id="walkspeed" min="0.4" max="1.8" step="0.1" value="1.2">
+          <label class="chk"><input type="checkbox" id="react" checked> Walker reacts to the vibration (slows, steps aside)</label>
+        </div>
+
+        <div class="ctl">
+          <h4>Head sensor</h4>
+          <select id="sensor" aria-label="Head sensor"></select>
+          <label class="hint" for="lux">Sunlight outdoors <span id="lux-v" class="mono"></span></label>
+          <input type="range" id="lux" min="0" max="100" step="1" value="74">
+          <div class="row">
+            <span class="hint">Target</span>
+            <div class="seg" role="group" aria-label="Target reflectance">
+              <button data-target="white" aria-pressed="true">White 88%</button><button data-target="grey" aria-pressed="false">Grey 17%</button>
+            </div>
+          </div>
+          <p class="hint" id="range-note"></p>
+        </div>
+
+        <div class="ctl">
+          <h4>Buttons on the glasses</h4>
+          <div class="row">
+            <button class="btn" id="b-a">What's ahead? <kbd>A</kbd></button>
+            <button class="btn" id="b-b">Mute speech <kbd>M</kbd></button>
+            <button class="btn" id="b-long">Describe (long press)</button>
+          </div>
+          <h4>Inject a failure</h4>
+          <div class="row">
+            <button class="btn" id="f-host">Crash the host</button>
+            <button class="btn" id="f-tof">ToF fault</button>
+            <button class="btn" id="f-cam">Camera fault</button>
+          </div>
+        </div>
+
+        <div class="ctl">
+          <h4>Host and output</h4>
+          <select id="host" aria-label="Host computer"></select>
+          <div class="row">
+            <button class="btn good" id="sound">Turn sound on</button>
+          </div>
+          <label class="chk"><input type="checkbox" id="show-rays" checked> Sensor rays</label>
+          <label class="chk"><input type="checkbox" id="show-frustum" checked> Fields of view</label>
+          <label class="chk"><input type="checkbox" id="show-pip" checked> Head-camera picture-in-picture</label>
+        </div>
+      </div>
+    </div>
+
+    <aside class="rack" aria-label="Live system state">
+      <div class="panel">
+        <header><h3>Safety MCU</h3><span class="chip ok" id="mcu-mode">NORMAL</span><span class="sub">RP2350 · C · no OS</span></header>
+        <div class="sectors" id="sectors"></div>
+        <div class="motors">
+          <div class="motor" id="mL"><span class="dot"></span><span class="txt"><b>Left motor</b><span id="mL-p">off</span></span></div>
+          <div class="motor" id="mR"><span class="dot"></span><span class="txt"><b>Right motor</b><span id="mR-p">off</span></span></div>
+        </div>
+        <dl class="kv" id="mcu-kv"></dl>
+      </div>
+
+      <div class="panel">
+        <header><h3 id="range-title">Range grid · 8×8</h3><span class="sub" id="range-sub"></span></header>
+        <div id="range-body"></div>
+        <div class="legend"><span><i style="background:#ff5a4d"></i>near</span><span><i style="background:#9a6cff"></i>far</span><span><i style="background:#6b7686"></i>G floor</span><span><i style="background:#5c7fa3"></i>^ overhead</span><span><i style="background:#18202b"></i>no target</span></div>
+      </div>
+
+      <div class="panel">
+        <header><h3>Host perception</h3><span class="chip" id="host-chip">RUNNING</span><span class="sub" id="host-sub"></span></header>
+        <div class="dets" id="dets"></div>
+        <dl class="kv" id="host-kv"></dl>
+      </div>
+
+      <div class="panel">
+        <header><h3>Arbiter · cues</h3><span class="sub">never says "clear"</span></header>
+        <div class="log" id="log" aria-live="polite"></div>
+      </div>
+    </aside>
+  </div>
+
+  <section class="doc" id="report">
+    <div class="wrap">
+      <div class="eyebrow">Run report</div>
+      <h2>What the user was warned about on this walk</h2>
+      <p class="lede">Each obstacle on the route, the first alert it caused and how far away it still was. The safety loop warns at 2.3 m, which is enough to stop from walking speed: 1.0 s to react plus 0.3 s of latency at 1.4 m/s, plus a 0.5 m margin.</p>
+      <div class="tablewrap"><table><thead><tr><th>Obstacle</th><th>Where</th><th class="num">First alert at</th><th>Channel</th><th>Outcome</th></tr></thead><tbody id="report-body"></tbody></table></div>
+    </div>
+  </section>
+
+  <section class="doc" id="sensors">
+    <div class="wrap">
+      <div class="eyebrow">Would LiDAR or ultrasonic be better?</div>
+      <h2>Every sensor misses something. Fusion covers the gaps.</h2>
+      <p class="lede">These numbers come from running the whole route once per sensor, in your browser, with the same safety logic. Change the sunlight slider or the target above and run it again.</p>
+      <div class="row"><button class="btn primary" id="bench">Run every sensor on the route</button><span class="hint" id="bench-status"></span></div>
+      <div class="tablewrap"><table><thead id="bench-head"></thead><tbody id="bench-body"></tbody></table></div>
+      <div class="tablewrap"><table><thead><tr><th>Sensor</th><th>Gives direction?</th><th class="num">Range, dark</th><th class="num">Range, 5 klux</th><th>Glass</th><th>Thin pole</th><th>Angled door</th><th>Source</th></tr></thead><tbody id="spec-body"></tbody></table></div>
+        <div class="card fusion">
+          <h3>The recommendation: sensor diversity</h3>
+          <ul>
+            <li><b>VL53L8CX 8×8 ToF</b> stays the primary sensor. 64 zones give direction (left, centre, right) for free, at 15 Hz.</li>
+            <li><b>TFmini-S LiDAR</b>, mounted level, adds a long forward look that holds up in daylight. It is rated to 70 klux, but its 2° beam (about 10 cm wide at 3 m) only probes straight ahead.</li>
+            <li><b>MaxBotix MB1240 ultrasonic</b> sees glass doors and ignores sunlight, but sound glances off angled surfaces.</li>
+            <li><b>The camera</b> names things ("person, 1 o'clock") but never owns safety. COCO has no class for branches, poles, doors or glass.</li>
+          </ul>
+          <p>The MCU takes the nearest valid reading per sector across all three range sensors. No single sensor is trusted alone.</p>
+        </div>
+    </div>
+  </section>
+
+  <section class="doc" id="how">
+    <div class="wrap">
+      <div class="eyebrow">How it works</div>
+      <h2>Two loops on two computers</h2>
+      <p class="lede">The part that keeps you from hitting your head is small, deterministic and runs on a microcontroller. The part that names things is large and runs on a Linux computer in your pocket. If the pocket computer crashes, the glasses keep vibrating.</p>
+      <div class="arch" id="arch"></div>
+      <div class="stepper">
+        <button class="btn" id="step-prev" aria-label="Previous step">Back</button>
+        <div class="stepbox"><span class="k" id="step-k"></span><h3 id="step-h"></h3><p id="step-p"></p></div>
+        <button class="btn primary" id="step-next" aria-label="Next step">Next</button>
+      </div>
+      <div class="card">
+        <h3>Latency budgets</h3>
+        <div class="budget" id="budget"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="doc" id="protocol">
+    <div class="wrap">
+      <div class="eyebrow">USB protocol</div>
+      <h2>The live SAFETY frame, byte by byte</h2>
+      <p class="lede">Every frame between the MCU and the host is binary: type, sequence number, payload and a CRC-16, then COBS-encoded so a single 0x00 byte marks its end. A reader that joins mid-stream, or sees corrupted bytes, resynchronises at the next zero. These bytes are what the simulated MCU is sending right now.</p>
+      <div class="card">
+        <div class="fieldkey"><span><i class="f-type"></i>type 0x06</span><span><i class="f-seq"></i>seq</span><span><i class="f-t"></i>t_us u32</span><span><i class="f-thr"></i>threat u8×3</span><span><i class="f-mm"></i>min_mm u16×3</span><span><i class="f-crc"></i>CRC-16/CCITT-FALSE</span></div>
+        <h3>Before COBS</h3><div class="bytes" id="raw-bytes"></div>
+        <h3>On the wire (COBS + 0x00 delimiter)</h3><div class="bytes" id="enc-bytes"></div>
+        <p class="hint" id="proto-stats"></p>
+      </div>
+    </div>
+  </section>
+
+  <section class="doc" id="hardware">
+    <div class="wrap">
+      <div class="eyebrow">Hardware</div>
+      <h2>What the wearable looks like</h2>
+      <p class="lede">The head unit stays light (target under 60 g): range sensor, camera, IMU, two vibration motors and the Pico 2 on the frame. The heavy parts, the Raspberry Pi 5 and the battery, ride in a pocket on one USB cable. Drag to rotate.</p>
+      <div class="two">
+        <div class="product"><canvas id="product" aria-label="3D model of the glasses and pocket unit"></canvas><div class="plabels" id="plabels"></div></div>
+        <div class="card">
+          <label class="hint" for="explode">Exploded view</label>
+          <input type="range" id="explode" min="0" max="100" value="35">
+          <div class="parts" id="parts"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="doc" id="numbers">
+    <div class="wrap">
+      <div class="eyebrow">Numbers</div>
+      <h2>Where every figure comes from</h2>
+      <div class="tablewrap"><table><thead><tr><th>Figure</th><th class="num">Value</th><th>Label</th><th>Notes</th></tr></thead><tbody id="numbers-body"></tbody></table></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>4Sight v2 is a student prototype redesign, not a medical or mobility device. It adds to a white cane or guide dog and never replaces them.</p>
+    <p>Everything in the walk-through is simulated. The safety, fusion, arbiter, haptics and protocol code is a JavaScript port of the project's Python and C sources; it reproduces all 190 shared safety test frames exactly.</p>
+  </div>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js"></script>
+<script src="logic.js"></script>
+<script src="scene.js"></script>
+<script src="ui.js"></script>

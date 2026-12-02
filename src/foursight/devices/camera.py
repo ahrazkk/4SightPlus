@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 import numpy as np
 import numpy.typing as npt
@@ -67,33 +67,80 @@ class _ThreadedCamera:
 
 
 class OpenCVCamera(_ThreadedCamera):
+    """A USB/laptop webcam. If it is unplugged or stops delivering frames, it is closed
+    and reopened until it comes back: a dead capture handle never recovers by itself
+    (seen 2026-12-02: the webcam was unplugged for a second and the app never saw it
+    again). Meanwhile no frames arrive, so the decision loop's camera timeout reports it."""
+
+    RETRY_S = 1.0  # failed reads for this long = camera lost; also the reopen interval
+
     def __init__(self, index: int = 0, width: int = 640, height: int = 480) -> None:
         super().__init__()
         self.index, self.width, self.height = index, width, height
         self.error: str | None = None
+        self.actual_size: tuple[int, int] | None = None
+        self.reopened = 0  # times the camera was lost and opened again
 
-    def _run(self) -> None:
+    def _open(self) -> Any | None:
         import cv2
 
         # DirectShow opens webcams much faster than MSMF on Windows.
         backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
         cap = cv2.VideoCapture(self.index, backend)
+        # MJPG first: many webcams only honour a resolution request in MJPG mode, and
+        # otherwise stream raw 1080p (this laptop's did), costing USB bandwidth and CPU.
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter.fourcc(*"MJPG"))
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
         cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)  # do not let the driver queue stale frames
         if not cap.isOpened():
-            self.error = f"could not open camera {self.index}"
-            return
+            cap.release()
+            return None
+        self.actual_size = (
+            int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+            int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+        )
+        return cap
+
+    def _run(self) -> None:
+        import cv2
+
+        cap = None
+        failing_since: float | None = None
         try:
             while not self._stop.is_set():
+                if cap is None:
+                    cap = self._open()
+                    if cap is None:
+                        self.error = f"camera {self.index} not available, retrying"
+                        self._stop.wait(self.RETRY_S)
+                        continue
+                    failing_since = None
                 ok, img = cap.read()
                 t = now()
                 if not ok:
-                    time.sleep(0.05)
+                    failing_since = failing_since or t
+                    if t - failing_since >= self.RETRY_S:  # lost: close, reopen next pass
+                        cap.release()
+                        cap = None
+                        self.reopened += 1
+                        self.error = f"camera {self.index} lost, reopening"
+                    else:
+                        time.sleep(0.05)
                     continue
+                failing_since = None
+                self.error = None
+                if img.shape[1] > self.width:
+                    # Some webcams ignore resolution requests (this laptop's only offers
+                    # 1920x1080). Downscale once here, keeping the aspect ratio: the field
+                    # of view is unchanged, so geometry stays valid.
+                    scale = self.width / img.shape[1]
+                    size = (self.width, round(img.shape[0] * scale))
+                    img = cv2.resize(img, size, interpolation=cv2.INTER_AREA)
                 self._publish(cast(Image, img), t, None)
         finally:
-            cap.release()
+            if cap is not None:
+                cap.release()
 
 
 class VideoFileCamera(_ThreadedCamera):

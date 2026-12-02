@@ -2,6 +2,8 @@
 
 import pytest
 
+from foursight.contracts import RawDetection
+from foursight.perception.enrich import enrich
 from foursight.perception.geometry import (
     CameraIntrinsics,
     bearing_deg,
@@ -14,6 +16,7 @@ from foursight.perception.geometry import (
     tof_columns_for_bearings,
     tof_rows_for_elevations,
     tof_zone_centres_deg,
+    width_range_m,
     zone_ray_sensor_frame,
 )
 
@@ -50,6 +53,49 @@ def test_mono_range_worked_example() -> None:
     assert mono_range_m("person", 330, intr) == pytest.approx(2.35, abs=0.01)  # +10% box
     assert mono_range_m("person", 270, intr) == pytest.approx(2.88, abs=0.01)  # -10% box
     assert mono_range_m("potted plant", 300, intr) is None  # no known height
+
+
+def test_width_range_worked_example() -> None:
+    # The webcam case: a 400 px wide box on a 640 px, 70 deg camera spans 47.3 deg.
+    intr = CameraIntrinsics.from_hfov(640, 360, 70.0)
+    left, right = bearing_deg(120, intr), bearing_deg(520, intr)
+    assert right - left == pytest.approx(47.3, abs=0.1)
+    assert width_range_m("person", left, right) == pytest.approx(0.514, abs=0.005)
+    assert width_range_m("chair", left, right) is None  # no known width
+    assert width_range_m("person", 0.0, 0.1) is None  # degenerate box
+
+
+def test_enrich_uses_width_when_the_height_is_cut_off() -> None:
+    intr = CameraIntrinsics.from_hfov(640, 360, 70.0)
+    whole = RawDetection("person", 0.9, (300.0, 40.0, 340.0, 320.0))
+    head_and_shoulders = RawDetection("person", 0.9, (120.0, 60.0, 520.0, 359.0))
+    filling = RawDetection("person", 0.9, (0.0, 0.0, 639.0, 359.0))
+    d = enrich([(1, whole), (2, head_and_shoulders), (3, filling)], 0.0, intr)
+    assert d[0].mono_range_m == pytest.approx(mono_range_m("person", 280, intr), rel=1e-6)
+    assert d[1].mono_range_m == pytest.approx(0.514, abs=0.005)
+    assert d[2].mono_range_m is None  # cut off on every side: no size to go on
+    assert d[1].size_height_m is not None and d[1].size_width_m is not None  # both kept
+
+
+def test_the_size_guess_does_not_flip_on_a_box_ending_a_few_pixels_short() -> None:
+    # Measured on the webcam: the same squat box ended at 356 or 358 of 360 px from frame
+    # to frame, and the guess flipped between 3.5 m (height) and 0.8 m (width).
+    intr = CameraIntrinsics.from_hfov(640, 360, 70.0)
+    a = enrich([(1, RawDetection("person", 0.9, (198.0, 135.0, 453.0, 356.0)))], 0.0, intr)
+    b = enrich([(1, RawDetection("person", 0.9, (198.0, 135.0, 453.0, 358.0)))], 0.0, intr)
+    assert a[0].mono_range_m == pytest.approx(b[0].mono_range_m, rel=0.02)
+    assert a[0].mono_range_m == a[0].size_width_m
+
+
+def test_a_squat_whole_box_is_not_a_whole_standing_person() -> None:
+    intr = CameraIntrinsics.from_hfov(640, 360, 70.0)
+    seated = RawDetection("person", 0.9, (200.0, 100.0, 440.0, 300.0))  # 240 wide, 200 tall
+    standing = RawDetection("person", 0.9, (300.0, 60.0, 360.0, 300.0))  # 60 wide, 240 tall
+    s, t = enrich([(1, seated), (2, standing)], 0.0, intr)
+    assert s.mono_range_m == s.size_width_m
+    assert t.mono_range_m == t.size_height_m
+    chair = enrich([(3, RawDetection("chair", 0.9, (200.0, 100.0, 440.0, 300.0)))], 0.0, intr)
+    assert chair[0].mono_range_m == chair[0].size_height_m  # no width guess for chairs
 
 
 def test_tof_zone_centres() -> None:

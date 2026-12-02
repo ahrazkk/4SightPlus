@@ -30,6 +30,11 @@ KNOWN_HEIGHTS_M: dict[str, float] = {
     "stop sign": 0.75,  # the sign face, not the pole
 }
 
+# Typical width (seen from the front or back) for the width fallback, used when the
+# box's top or bottom is cut off by the frame, e.g. someone close to the camera. Rougher
+# than height: side-on people (~0.3 m) read nearer, arms held out read farther.
+KNOWN_WIDTHS_M: dict[str, float] = {"person": 0.45}
+
 TOF_FOV_DEG = 45.0
 
 
@@ -134,6 +139,19 @@ def mono_range_m(cls_name: str, box_height_px: float, intr: CameraIntrinsics) ->
     if height_m is None or box_height_px < 4.0:
         return None
     return intr.fy * height_m / box_height_px
+
+
+def width_range_m(cls_name: str, left_deg: float, right_deg: float) -> float | None:
+    """Z = W / (2 tan(a/2)) for classes with a known typical width; a = the box's angle.
+
+    Measured on the webcam: a person ~0.5 m away (their estimate), box 47 deg wide and cut
+    off at the bottom, gave ~0.5 m, where camera depth said 2.3 m. The caller should pass
+    only boxes not cut off at the sides."""
+    width_m = KNOWN_WIDTHS_M.get(cls_name)
+    a = math.radians(right_deg - left_deg)
+    if width_m is None or a < math.radians(0.5):
+        return None
+    return width_m / (2.0 * math.tan(a / 2.0))
 
 
 def distance_band(range_m: float) -> str:

@@ -115,7 +115,12 @@ class Detection:
     bearing_right_deg: float  # box right edge
     elev_top_deg: float  # elevation of box top edge, + up
     elev_bottom_deg: float
-    mono_range_m: float | None  # from box height, if the class has a known size
+    mono_range_m: float | None  # size guess used: from height, or width (see enrich)
+    depth_range_m: float | None = None  # from the camera depth model (an estimate)
+    depth_t: float | None = None  # capture time of the frame the depth came from
+    # Both size guesses, whether used or not, so the dashboard and logs can compare.
+    size_height_m: float | None = None
+    size_width_m: float | None = None
 
 
 @dataclass(frozen=True)
@@ -131,7 +136,24 @@ class DetectionBatch:
     image_size: tuple[int, int]  # (width, height)
 
 
-RangeSource = Literal["tof", "ultra", "mono", "fused"]
+@dataclass(frozen=True)
+class DepthGrid:
+    """Coarse camera-depth grid (an estimate, not a measurement), row-major, row 0 = top,
+    col 0 = left. Each cell holds a low percentile of the distances along the rays in it."""
+
+    t: float  # capture time of the camera frame
+    seq: int  # camera frame id
+    cols: int
+    rows: int
+    bearing_deg: tuple[float, ...]  # per column centre, + right
+    elev_deg: tuple[float, ...]  # per row centre, + up, relative to the camera boresight
+    dist_m: tuple[float, ...]
+    note: str = ""  # why the frame was dropped (all cells unknown), e.g. by the size check
+
+
+# tof: ToF only (unknown object). fused: ToF range for a camera detection.
+# depth: camera depth model (estimate). mono: from box height and a typical size (guess).
+RangeSource = Literal["tof", "ultra", "mono", "fused", "depth"]
 
 
 @dataclass(frozen=True)

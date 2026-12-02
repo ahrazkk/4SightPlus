@@ -30,6 +30,7 @@ from foursight.decide.cues import (
     clip_id,
     estimate_speech_s,
     hazard_phrase,
+    scrub_reassurance,
 )
 from foursight.devices.protocol import HapticPattern
 
@@ -44,6 +45,7 @@ class ArbiterConfig:
     request_wait_s: float = 4.0
     reannounce_after_s: float = 10.0
     reannounce_bearing_deg: float = 30.0
+    same_object_deg: float = 20.0  # same class within this bearing = same object, new ID or not
     proactive_max_range_m: float = 5.0
     earcon_min_severity: int = 2
     imminent_range_m: float = 0.5
@@ -60,6 +62,7 @@ class _Announced:
     t: float
     range_m: float | None
     bearing_deg: float
+    cls: str | None = None
 
 
 @dataclass
@@ -73,6 +76,8 @@ class ArbiterState:
     last_haptic: dict[str, float] = field(default_factory=dict)
     active_faults: set[str] = field(default_factory=set)
     fault_queue: list[str] = field(default_factory=list)
+    describe_requested: bool = False  # read and cleared by the pipeline each tick
+    free_text: tuple[float, str] | None = None  # (since, text): describe reply or prompt
 
 
 def earcon_name(cls: str | None) -> str:
@@ -145,8 +150,12 @@ class Arbiter:
         buttons: list[ButtonPress],
         faults: set[str],
         source_t_capture: float | None = None,
+        describe_available: bool = False,
+        free_text: str | None = None,
     ) -> list[Cue]:
         cfg, s = self.cfg, self.s
+        if free_text:
+            s.free_text = (t, free_text)
         cues: list[Cue] = []
 
         # Buttons
@@ -161,8 +170,13 @@ class Arbiter:
             elif b.button == ButtonId.A and b.event == ButtonEvent.SHORT:
                 s.request_pending_since = t
             elif b.button == ButtonId.A and b.event == ButtonEvent.LONG:
-                # Describe mode (F8) is optional and not built: say so honestly.
-                s.fault_queue.append("description_unavailable")
+                if describe_available:
+                    # F8: the runtime grabs a frame and asks the cloud; acknowledge now so
+                    # the user knows the press registered while the answer is on its way.
+                    s.describe_requested = True
+                    cues.append(Cue(3, "earcon", t, t + 0.5, text="unmute", reason="describe"))
+                else:
+                    s.fault_queue.append("description_unavailable")
 
         # Faults: announce each one once at onset (S3), queued ahead of P2/P3.
         for f in sorted(faults - s.active_faults):
@@ -243,6 +257,14 @@ class Arbiter:
             text = FAULT_TEXT.get(f, f.replace("_", " "))
             return self._speech(t, 1, text, (clip_id(text),), f"fault {f}")
 
+        if s.free_text is not None:
+            since, raw = s.free_text
+            s.free_text = None
+            text = scrub_reassurance(raw)
+            if text and t - since <= 10.0:
+                # Live TTS (no clips): only the describe reply and consent prompt use this.
+                return self._speech(t, 3, text, (), "describe")
+
         if s.request_pending_since is not None:
             s.request_pending_since = None
             ranked = sorted(hazards, key=lambda h: -h.importance)[: cfg.top_n]
@@ -253,12 +275,14 @@ class Arbiter:
             text = "; ".join(p[0] for p in phrases)
             clips = tuple(c for p in phrases for c in p[1])
             for h in ranked:
-                s.announced[h.key] = _Announced(t, h.range_m, h.bearing_deg)
+                s.announced[h.key] = _Announced(t, h.range_m, h.bearing_deg, h.cls)
             cue = self._speech(t, 3, text, clips, "button A", pan_for(ranked[0].bearing_deg) / 2)
             return cue
 
         if self.muted(t):
             return None
+        for k in [k for k, a in s.announced.items() if t - a.t > 60.0]:
+            del s.announced[k]  # bounded memory
         best: Hazard | None = None
         for h in hazards:
             if h.track_id is None or not self._worth_announcing(h, t):
@@ -268,7 +292,7 @@ class Arbiter:
         if best is None:
             return None
         text, clips = hazard_phrase(best)
-        s.announced[best.key] = _Announced(t, best.range_m, best.bearing_deg)
+        s.announced[best.key] = _Announced(t, best.range_m, best.bearing_deg, best.cls)
         return self._speech(
             t, 2, text, clips, f"new {best.key}", pan_for(best.bearing_deg) / 2, source_t
         )
@@ -281,11 +305,31 @@ class Arbiter:
             return False
         if h.range_m is not None and h.range_m > cfg.proactive_max_range_m:
             return False
-        prev = self.s.announced.get(h.key)
+        prev = self.s.announced.get(h.key) or self._same_object(h, t)
         if prev is None:
             return True
         if h.range_m is not None and prev.range_m is not None and h.range_m <= prev.range_m / 2:
             return True
         if abs(h.bearing_deg - prev.bearing_deg) > cfg.reannounce_bearing_deg:
             return True
-        return t - prev.t >= cfg.reannounce_after_s
+        # Time alone is not news: a person sitting still is not re-announced every 10 s.
+        # Only something still approaching (it has a TTC) earns a reminder.
+        return t - prev.t >= cfg.reannounce_after_s and h.ttc_s is not None
+
+    def _same_object(self, h: Hazard, t: float) -> _Announced | None:
+        """A recent announcement of the same class in about the same direction.
+
+        Trackers lose IDs (camera stalls, occlusion, a missed frame or two). Without this,
+        a lost-and-found track is "new" and gets announced again. Measured on the laptop
+        webcam: a 1.98 s camera stall caused exactly that (2026-12-02).
+        """
+        best: _Announced | None = None
+        for a in self.s.announced.values():
+            if (
+                a.cls == h.cls
+                and abs(a.bearing_deg - h.bearing_deg) <= self.cfg.same_object_deg
+                and t - a.t < self.cfg.reannounce_after_s
+                and (best is None or a.t > best.t)
+            ):
+                best = a
+        return best

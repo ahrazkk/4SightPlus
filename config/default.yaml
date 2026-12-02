@@ -19,8 +19,18 @@ detector:
 mcu:
   kind: sim             # sim | serial
   port: COM5            # Windows: check Device Manager. Pi: /dev/ttyACM0
-  scenario: hallway     # sim only: empty | branch | cabinet | person | hallway
+  scenario: empty       # simulated range sensor world for `run`: empty = floor only (press o to add an obstacle). `sim` picks its own with --scenario
   noisy: true
+
+depth:                  # camera depth model: an ESTIMATE, ranked below the ToF (DECISIONS D23-D28)
+  enabled: true         # needs `uv sync --extra depth` and tools/export_depth_onnx.py
+  model: models/depth_metric_indoor_small_252x448.onnx  # 16:9, like the camera
+  max_hz: 2.0           # takes turns with the detector; 2 Hz keeps ~11 detections/s [measured, laptop]
+  max_age_s: 1.0
+  focal_correction: true  # rescale by our focal length vs the training camera's
+  size_check: true      # drop frames that would make a person impossibly big (close range)
+  min_texture: 10.0     # below this, depth is "unknown" (blank pictures make the model invent walls)
+  obstacles: auto       # auto | outside_tof | everywhere | off
 
 audio:
   kind: sounddevice     # sounddevice | console | none
